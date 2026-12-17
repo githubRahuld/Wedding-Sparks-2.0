@@ -1,0 +1,152 @@
+#Deployment: Tumhare Express backend ke 2 containers (Pods) chalata hai, crash hone par auto-restart karta hai, aur security rules enforce karta hai.
+
+# 1. apiVersion: Deployment core 'v1' mein nahi aata, ye 'apps/v1' API group ka part hai.
+apiVersion: apps/v1
+
+# 2. kind: Hum Kubernetes ko bol rahe hain ki Pods ko manage karne ke liye ek Deployment banao.
+kind: Deployment
+
+# 3. metadata: Deployment ka naam aur kis namespace mein rahega.
+metadata:
+    name: backend
+    namespace: wedding-sparks
+
+# 4. spec: Desired State — yani hum cluster mein exactly kya chahte hain.
+spec:
+    # 5. replicas: Backend ki 2 copies (Pods) har waqt chalengi.
+    # Fayda: Ek pod crash ho ya update ho raha ho, toh doosra pod traffic sambhal lega (High Availability).
+    replicas: 2
+
+    # 6. selector: Deployment kaise pehchanega ki kaunse pods uske hain?
+    # Wo har us pod ko apna maanega jis par 'app: backend' ka label laga hoga.
+    selector:
+        matchLabels:
+            app: backend
+
+    # 7. template: Ye blueprint hai jo batata hai har naya Pod andar se kaisa dikhega.
+    template:
+        metadata:
+            # 8. labels: Pod par 'app: backend' ka tag lagaya (upar wale selector se exact match hona chahiye).
+            labels:
+                app: backend
+
+        spec:
+            # 9. [SECURITY] Pod ke andar Kubernetes API ka default token mount hone se rokta hai.
+            # Agar hacker backend container mein ghus bhi gaya, toh wo K8s cluster par commands nahi chala payega.
+            automountServiceAccountToken: false
+
+            # 10. [SECURITY - Pod Level] Poore Pod par lagne wale user & OS level security rules.
+            securityContext:
+                # Container ko kabhi bhi 'root' user (UID 0) se start nahi hone dega.
+                runAsNonRoot: true
+                # Container ko UID 1000 ('node' user) aur Group 1000 par chalayega (Dockerfile ke USER node se match).
+                runAsUser: 1000
+                runAsGroup: 1000
+                # Mounted volumes (/tmp, /app/public/temp) ka group owner bhi 1000 banayega taaki app wahan write kar sake.
+                fsGroup: 1000
+                # Linux kernel ke risky system calls ko block karne ke liye default safe profile lagata hai.
+                seccompProfile:
+                    type: RuntimeDefault
+
+            # 11. containers: Pod ke andar chalne wale containers ki list.
+            containers:
+                - name: backend
+                  # Docker Hub se tumhari pushed backend image pull karega.
+                  image: YOUR_DOCKERHUB_USERNAME/wedding-sparks-backend:latest
+                  # Har deployment par latest image check karke pull karega (purani cached image use nahi karega).
+                  imagePullPolicy: Always
+
+                  # Container ke andar Express port 3000 par sun raha hai.
+                  ports:
+                      - containerPort: 3000
+
+                  # 12. envFrom: ConfigMap aur Secret ki saari keys ko automatically process.env mein load kar dega.
+                  envFrom:
+                      # Non-sensitive settings (PORT, NODE_ENV, CORS_ORIGIN) — 01-configmap.yaml se aayengi.
+                      - configMapRef:
+                            name: wedding-sparks-config
+                      # Sensitive keys (MONGODB_URI, JWT_SECRET, RAZORPAY_KEY_SECRET) — Step 5 mein cluster par banayenge.
+                      - secretRef:
+                            name: wedding-sparks-secrets
+
+                  # 13. [SECURITY - Container Level] Container ke andar extra lockdown.
+                  securityContext:
+                      # Container ke andar koi process 'sudo' ya setuid se apni power badha kar root nahi ban sakta.
+                      allowPrivilegeEscalation: false
+                      # Poore container ka filesystem READ-ONLY kar deta hai — koi attacker malware ya file write nahi kar sakta.
+                      readOnlyRootFilesystem: true
+                      # Linux ki saari extra kernel capabilities (jaise raw network packets banana) hata deta hai.
+                      capabilities:
+                          drop: ["ALL"]
+
+                  # 14. resources: t3.small (2GB RAM) server ko crash hone se bachane ke liye CPU/RAM limits.
+                  resources:
+                      # requests: Minimum itna CPU (0.1 core) aur RAM (128MB) guaranteed milega.
+                      requests:
+                          cpu: "100m"
+                          memory: "128Mi"
+                      # limits: Isse zyada use nahi kar sakta (memory leak hone par poora server hang nahi hoga).
+                      limits:
+                          cpu: "300m"
+                          memory: "256Mi"
+
+                  # 15. readinessProbe: Check karta hai "Kya app traffic lene ke liye ready hai?"
+                  # Agar /health 200 OK na de (jaise MongoDB disconnected ho), toh K8s is pod par user traffic bhejna band kar dega.
+                  readinessProbe:
+                      httpGet:
+                          path: /health
+                          port: 3000
+                      initialDelaySeconds: 10 # Pod start hone ke 10 sec baad pehla check
+                      periodSeconds: 10 # Har 10 sec mein check repeat
+
+                  # 16. livenessProbe: Check karta hai "Kya app zinda hai ya freeze/deadlock ho gayi hai?"
+                  # Agar lagatar fail hua, toh K8s is pod ko kill karke automatically restart kar dega.
+                  livenessProbe:
+                      httpGet:
+                          path: /health
+                          port: 3000
+                      initialDelaySeconds: 20
+                      periodSeconds: 15
+
+                  # 17. volumeMounts: Kyunki root filesystem read-only hai, app ko jahan write karna zaroori hai
+                  # (/tmp aur file uploads ka temp folder), sirf unhi 2 folders ko writable banaya hai.
+                  volumeMounts:
+                      - name: tmp-dir
+                        mountPath: /tmp
+                      - name: upload-temp
+                        mountPath: /app/public/temp
+
+            # 18. volumes: Upar mount kiye gaye folders ke liye temporary storage ('emptyDir').
+            # Ye pod start hone par khali banta hai aur pod delete hote hi automatically saaf ho jata hai.
+            volumes:
+                - name: tmp-dir
+                  emptyDir: {}
+                - name: upload-temp
+                  emptyDir: {}
+
+
+#Service: Un 2 pods ke aage ek fixed internal address (backend-service) deta hai taaki Traefik un tak traffic bhej sake.
+
+# '---' ek hi YAML file mein 2 alag Kubernetes objects ko separate karta hai.
+---
+# 1. Service core 'v1' API mein aata hai.
+apiVersion: v1
+kind: Service
+metadata:
+    # Is naam ('backend-service') se cluster ke andar koi bhi (jaise Traefik Ingress) backend ko call kar sakta hai.
+    name: backend-service
+    namespace: wedding-sparks
+spec:
+    # 2. type: ClusterIP — Matlab ye service SIRF cluster ke andar accessible hogi, internet par directly exposed nahi hogi.
+    # Bahar se traffic sirf Traefik Ingress ke through aayega (better security).
+    type: ClusterIP
+
+    # 3. selector: Ye service traffic unhi pods ko forward karegi jin par 'app: backend' label laga hai.
+    # Agar 2 pods chal rahe hain, toh Service automatically dono ke beech load-balancing kar degi.
+    selector:
+        app: backend
+
+    # 4. ports: Service kis port par traffic legi aur pod ke kis port par bhejegi.
+    ports:
+        - port: 3000 # Service ka apna internal port (jo 04-ingress.yaml mein likha hai)
+          targetPort: 3000 # Pod ke andar Express app ka containerPort

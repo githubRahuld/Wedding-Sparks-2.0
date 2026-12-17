@@ -1,0 +1,155 @@
+# Part 1: Pipeline Name, Triggers & Permissions
+
+# 1. name: GitHub ke "Actions" tab mein is workflow ka jo naam dikhega.
+name: DevSecOps CI Pipeline
+
+# 2. on: Batata hai ki ye pipeline KAB automatically trigger hogi.
+on:
+    # Jab bhi 'main' ya 'devsecops-setup' branch par 'git push' hoga, pipeline chalegi.
+    push:
+        branches: ["main", "devsecops-setup"]
+    # Jab koi 'main' branch par merge karne ke liye Pull Request banayega, tab bhi security checks chalenge.
+    pull_request:
+        branches: ["main"]
+
+# 3. [SECURITY - Least Privilege] Default GITHUB_TOKEN ko sirf 'read' permission di hai.
+# Agar pipeline ka koi third-party action compromise ho jaye, toh wo tumhare repo mein code write/delete nahi kar payega.
+permissions:
+    contents: read
+
+# Part 2: Job 1 — security-and-quality (Gates 1 to 4)
+jobs:
+    # Job 1 ka ID: Pehle saare source-code, dependency aur K8s manifest checks honge.
+    security-and-quality:
+        name: Secrets, SAST, SCA & IaC Gates
+        # GitHub ka free fresh Ubuntu Linux VM milega har run ke liye.
+        runs-on: ubuntu-latest
+
+        steps:
+            # Step 0: Repo ka code Ubuntu runner par download (clone) karta hai.
+            - name: Checkout repository
+              uses: actions/checkout@v7
+              with:
+                  # IMPORTANT: 'fetch-depth: 0' poori Git commit history download karta hai (sirf latest commit nahi).
+                  # Gitleaks (purane commits mein leaked keys dhundhne ke liye) aur SonarQube ke liye zaroori hai.
+                  fetch-depth: 0
+
+            # --- GATE 1: Secrets Detection (Gitleaks) ---
+            # Poore repo aur git history mein hardcoded passwords, AWS keys, MongoDB URI, ya Razorpay keys dhundhta hai.
+            # Agar ek bhi secret mila, toh pipeline yahin FAIL ho jayegi.
+            - name: 1. Secrets Scan (Gitleaks)
+              uses: gitleaks/gitleaks-action@v3
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+            # --- GATE 2: SAST & Code Quality (SonarQube Cloud) ---
+            # Tumhara JS/React source code bina run kiye padhta hai (Static Application Security Testing).
+            # Bugs, SQL/NoSQL injection risks, code smells, aur security hotspots detect karta hai.
+            # Settings root ki 'sonar-project.properties' file se uthata hai.
+            - name: 2. Code Quality & SAST (SonarQube Cloud)
+              uses: SonarSource/sonarqube-scan-action@v8
+              env:
+                  # GitHub Secrets se SONAR_TOKEN utha kar SonarQube Cloud par report bhejta hai.
+                  SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+            # --- GATE 3: Dependency Vulnerability Scan / SCA (Trivy Filesystem) ---
+            # Tumhari 'package-lock.json' check karta hai ki kisi npm package mein known CVE (vulnerability) toh nahi.
+            - name: 3. Dependency Vulnerability Scan (Trivy FS)
+              uses: aquasecurity/trivy-action@v0.36.0
+              with:
+                  scan-type: "fs" # 'fs' = Filesystem scan (repo ke files aur lockfiles)
+                  scan-ref: "." # Root folder se poora project scan karo
+                  format: "table" # Logs mein readable table format mein result dikhao
+                  exit-code: "1" # CRITICAL LINE: Vulnerability milte hi pipeline ko FAIL (exit 1) kar do
+                  ignore-unfixed: true # Jinka abhi tak koi official patch/fix nahi aaya hai, un par build mat roko
+                  severity: "CRITICAL,HIGH" # Sirf HIGH aur CRITICAL vulnerabilities par build fail hoga
+
+            # --- GATE 4: IaC Misconfiguration Scan (Trivy Config) ---
+            # Tumhari 'k8s/' folder ki YAML files scan karta hai (jaise root user, missing limits, privileged containers).
+            # Humne 02-backend aur 03-frontend mein jo securityContext lagaya tha, wo isi gate ko pass karne ke liye tha.
+            - name: 4. Kubernetes IaC Security Scan (Trivy Config)
+              uses: aquasecurity/trivy-action@v0.36.0
+              with:
+                  scan-type: "config" # Infrastructure-as-Code (K8s YAML / Dockerfile) misconfiguration scan
+                  scan-ref: "k8s/" # Sirf k8s/ folder check karo
+                  format: "table"
+                  exit-code: "1" # Koi bhi HIGH/CRITICAL K8s security mistake mili toh pipeline STOP
+                  severity: "CRITICAL,HIGH"
+
+    # Part 3: Job 2 — build-scan-push (Gates 5 to 6 + Docker Hub Push)
+
+    # Job 2 ka ID: Docker images build karna, unhe scan karna, aur verified hone par hi Docker Hub push karna.
+    build-scan-push:
+        name: Build, Image Scan & Push to Docker Hub
+        runs-on: ubuntu-latest
+
+        # IMPORTANT: 'needs' ensure karta hai ki Job 2 TABHI chalega jab Job 1 (saare 4 gates) 100% GREEN ho.
+        needs: security-and-quality
+
+        # Pull Request par sirf security checks (Job 1) chalenge; Docker Hub par push SIRF 'push' event par hoga.
+        if: github.event_name == 'push'
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v7
+
+            # Backend Docker image build karta hai aur ek saath 2 tags deta hai:
+            # 1. ':${{ github.sha }}' -> Har commit ka unique ID (rollback ke liye best practice)
+            # 2. ':latest'            -> K8s deployment ke liye latest version
+            - name: Build Backend Docker Image
+              run: |
+                  docker build -t ${{ secrets.DOCKERHUB_USERNAME }}/wedding-sparks-backend:${{ github.sha }} \
+                    -t ${{ secrets.DOCKERHUB_USERNAME }}/wedding-sparks-backend:latest \
+                    ./backend
+
+            # Frontend Docker image build karta hai aur GitHub Secrets se Vite build-time args inject karta hai.
+            # VITE_API_BASE_URL="" isliye khali hai kyunki Traefik same-origin par '/api' route karta hai (no CORS).
+            - name: Build Frontend Docker Image
+              run: |
+                  docker build -t ${{ secrets.DOCKERHUB_USERNAME }}/wedding-sparks-frontend:${{ github.sha }} \
+                    -t ${{ secrets.DOCKERHUB_USERNAME }}/wedding-sparks-frontend:latest \
+                    --build-arg VITE_API_BASE_URL="" \
+                    --build-arg VITE_RAZORPAY_KEY_ID="${{ secrets.VITE_RAZORPAY_KEY_ID }}" \
+                    --build-arg VITE_LOCATION_API="${{ secrets.VITE_LOCATION_API }}" \
+                    ./Frontend-WS
+
+            # --- GATE 5: Backend Container Image Scan (Trivy) ---
+            # Notice: Push karne se PEHLE scan ho raha hai!
+            # Node base image ke OS packages (Debian/glibc) + npm libraries dono check karta hai.
+            - name: 5. Scan Backend Image (Trivy)
+              uses: aquasecurity/trivy-action@v0.36.0
+              with:
+                  image-ref: "${{ secrets.DOCKERHUB_USERNAME }}/wedding-sparks-backend:${{ github.sha }}"
+                  format: "table"
+                  exit-code: "1" # Agar image mein fixable HIGH/CRITICAL CVE mila toh Docker Hub push BLOCK
+                  ignore-unfixed: true
+                  vuln-type: "os,library" # OS packages + app libraries dono scan karo
+                  severity: "CRITICAL,HIGH"
+
+            # --- GATE 6: Frontend Container Image Scan (Trivy) ---
+            # Nginx Alpine base image aur uske OS packages ko scan karta hai.
+            - name: 6. Scan Frontend Image (Trivy)
+              uses: aquasecurity/trivy-action@v0.36.0
+              with:
+                  image-ref: "${{ secrets.DOCKERHUB_USERNAME }}/wedding-sparks-frontend:${{ github.sha }}"
+                  format: "table"
+                  exit-code: "1"
+                  ignore-unfixed: true
+                  vuln-type: "os,library"
+                  severity: "CRITICAL,HIGH"
+
+            # Agar upar ke SAARE 6 gates pass ho gaye, tabhi Docker Hub mein login hoga.
+            # Personal Access Token use ho raha hai, main password nahi.
+            - name: Login to Docker Hub
+              uses: docker/login-action@v4
+              with:
+                  username: ${{ secrets.DOCKERHUB_USERNAME }}
+                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            # Verified aur clean images (SHA tag + latest tag dono) Docker Hub par push karta hai.
+            - name: Push Verified Images to Docker Hub
+              run: |
+                  docker push ${{ secrets.DOCKERHUB_USERNAME }}/wedding-sparks-backend:${{ github.sha }}
+                  docker push ${{ secrets.DOCKERHUB_USERNAME }}/wedding-sparks-backend:latest
+                  docker push ${{ secrets.DOCKERHUB_USERNAME }}/wedding-sparks-frontend:${{ github.sha }}
+                  docker push ${{ secrets.DOCKERHUB_USERNAME }}/wedding-sparks-frontend:latest

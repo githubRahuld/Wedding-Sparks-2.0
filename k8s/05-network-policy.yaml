@@ -1,0 +1,73 @@
+# By default, Kubernetes mein har pod kisi bhi doosre pod se baat kar sakta hai—jo security ke liye risky hai. Is file mein --- se separated 2 rules hain jo Zero-Trust (Default-Deny) model implement karte hain:
+
+# Part 1: Default Deny All Incoming Traffic
+
+# 1. apiVersion: NetworkPolicy bhi Ingress ki tarah 'networking.k8s.io/v1' API group mein aata hai.
+apiVersion: networking.k8s.io/v1
+
+# 2. kind: Kubernetes ko batata hai ki firewall rules ke liye NetworkPolicy object banana hai.
+kind: NetworkPolicy
+
+# 3. metadata: Policy ka naam aur namespace.
+# Ye rules SIRF 'wedding-sparks' namespace ke pods par apply honge.
+metadata:
+    name: default-deny-ingress
+    namespace: wedding-sparks
+
+# 4. spec: Firewall rule ki actual definition.
+spec:
+    # 5. podSelector: {} (khali curly braces) ka matlab hai — "Is namespace ke SAARE pods select karo."
+    podSelector: {}
+
+    # 6. policyTypes: Hum sirf 'Ingress' (incoming traffic) par rule laga rahe hain.
+    # Kyunki humne neeche koi 'ingress:' allow-list nahi likhi hai, iska matlab hai:
+    # "SAARA incoming traffic DENY karo."
+    # (Note: 'Egress' yani outgoing traffic yahan nahi likha hai, isliye backend bahar MongoDB Atlas,
+    # Cloudinary, Razorpay aur DNS ko call kar sakta hai.)
+    policyTypes:
+        - Ingress
+
+
+# Part 2: Allow Only Traefik to Reach Frontend & Backend
+
+# '---' doosra NetworkPolicy object start karta hai.
+# Kubernetes mein NetworkPolicies 'additive' hoti hain — matlab sabse pehle Part 1 sab block karega,
+# aur phir Part 2 sirf specific allowed paths kholega.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+    name: allow-traefik-to-apps
+    namespace: wedding-sparks
+
+spec:
+    # 1. podSelector: Ye allow-rule kin pods par lagana hai?
+    podSelector:
+        # 2. matchExpressions: Ek saath multiple labels match karne ka tareeka.
+        # Iska matlab hai: har wo pod jiska label 'app=frontend' YA 'app=backend' ho.
+        matchExpressions:
+            - key: app
+              operator: In
+              values: ["frontend", "backend"]
+
+    # 3. policyTypes: Ye rule bhi sirf incoming ('Ingress') traffic ke liye hai.
+    policyTypes:
+        - Ingress
+
+    # 4. ingress: Ab yahan batayenge ki KAHAN SE aur KIS PORT par traffic allow karna hai.
+    ingress:
+        # 5. from: Traffic ka allowed source.
+        - from:
+              # 6. namespaceSelector: Sirf us namespace se aane wala traffic allow karo jiska naam 'kube-system' hai.
+              # K3s mein Traefik Ingress Controller 'kube-system' namespace ke andar chalta hai.
+              - namespaceSelector:
+                    matchLabels:
+                        # 'kubernetes.io/metadata.name' har namespace par K8s ka built-in automatic label hota hai.
+                        kubernetes.io/metadata.name: kube-system
+
+          # 7. ports: Allowed source ('kube-system') bhi sirf inhi 2 specific TCP ports par baat kar sakta hai.
+          ports:
+              - protocol: TCP
+                port: 8080 # Frontend Nginx container ka port
+              - protocol: TCP
+                port: 3000 # Backend Express container ka port

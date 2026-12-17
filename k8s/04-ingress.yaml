@@ -1,0 +1,64 @@
+# Ingress ko tumhare cluster ka main gate / receptionist (Layer-7 reverse proxy) samjho. Tumhare backend-service aur frontend-service dono ClusterIP hain—matlab internet se koi unhe directly access nahi kar sakta. Ingress bahar se aane wali HTTP request ka URL path padhta hai aur decide karta hai ki request frontend ko bhejni hai ya backend ko.
+
+# 1. apiVersion: Ingress 'networking.k8s.io/v1' API group ka part hai (core 'v1' ka nahi).
+apiVersion: networking.k8s.io/v1
+
+# 2. kind: Kubernetes ko batata hai ki routing rules ke liye ek Ingress object banana hai.
+kind: Ingress
+
+# 3. metadata: Ingress ka naam aur namespace.
+# Note: Ingress hamesha usi namespace mein hona chahiye jahan uski backend/frontend services hain.
+metadata:
+    name: wedding-sparks-ingress
+    namespace: wedding-sparks
+
+# 4. spec: Routing ki poori configuration.
+spec:
+    # 5. ingressClassName: Batata hai ki kaunsa Ingress Controller in rules ko enforce karega.
+    # K3s ke saath 'traefik' pehle se pre-installed aata hai (alag se Nginx Ingress install nahi karna padta).
+    ingressClassName: traefik
+
+    # 6. rules: Traffic ko kaise route karna hai uski list.
+    # Yahan 'host:' nahi likha hai, matlab ye tumhare EC2 ke kisi bhi Public IP ya domain par kaam karega.
+    rules:
+        # 7. http: HTTP/HTTPS protocol par aane wali requests ke liye rules.
+        - http:
+              # 8. paths: Alag-alag URL paths aur unke destination services ki mapping.
+              paths:
+                  # --- RULE 1: Saari API requests ---
+                  # 9. path: Koi bhi URL jo '/api' se start ho (jaise /api/v1/auth/login, /api/v1/listing).
+                  - path: /api
+                    # 10. pathType: 'Prefix' ka matlab hai ki '/api' aur uske aage kuch bhi likha ho, sab match hoga.
+                    # (Agar 'Exact' likhte, toh sirf exact '/api' match hota, '/api/v1/auth' fail ho jata.)
+                    pathType: Prefix
+                    # 11. backend: Match hone par traffic kis Kubernetes Service par forward karna hai.
+                    backend:
+                        service:
+                            # '02-backend.yaml' mein banayi gayi Service ka exact naam.
+                            name: backend-service
+                            port:
+                                # 'backend-service' ka port (3000).
+                                number: 3000
+
+                  # --- RULE 2: Health check endpoint ---
+                  # 12. path: '/health' hit karne par seedha backend ka health check response milega.
+                  - path: /health
+                    pathType: Prefix
+                    backend:
+                        service:
+                            name: backend-service
+                            port:
+                                number: 3000
+
+                  # --- RULE 3: Baaki saara React Frontend traffic ---
+                  # 13. path: '/' catch-all rule hai — jo request '/api' ya '/health' se match nahi hogi,
+                  # wo seedha frontend (Nginx) ko chali jayegi (jaise /, /login, /vendors, /assets/main.js).
+                  - path: /
+                    pathType: Prefix
+                    backend:
+                        service:
+                            # '03-frontend.yaml' mein banayi gayi Service ka exact naam.
+                            name: frontend-service
+                            port:
+                                # 'frontend-service' ka port (80), jo andar Nginx pod ke port 8080 par forward karta hai.
+                                number: 80

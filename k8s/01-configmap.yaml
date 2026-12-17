@@ -1,0 +1,28 @@
+#ConfigMap ko aise samjho: ye tumhari app ki non-sensitive .env file hai jo Kubernetes ke andar store hoti hai. Isme sirf normal settings jaati hain (jaise PORT, NODE_ENV, CORS_ORIGIN)—koi password ya API key nahi.
+
+# 1. apiVersion: Kubernetes ka core/stable API version ('v1') jo basic objects ke liye use hota hai.
+apiVersion: v1
+
+# 2. kind: Kubernetes ko batata hai ki humein ek ConfigMap object banana hai (Capital 'C' aur 'M' zaroori hai).
+kind: ConfigMap
+
+# 3. metadata: Is ConfigMap ki pehchan aur location.
+metadata:
+    # 4. name: ConfigMap ka unique naam. Aage '02-backend.yaml' mein hum isi naam ('configMapRef') se ye saare variables backend container mein inject karenge.
+    name: wedding-sparks-config
+
+    # 5. namespace: Ye ConfigMap 'wedding-sparks' wale room ke andar banega (jo '00-namespace.yaml' mein banaya tha).
+    namespace: wedding-sparks
+
+# 6. data: Yahan actual key-value pairs likhe jaate hain jo container ke andar environment variables (process.env) ban jaate hain.
+data:
+    # 7. PORT: Express server kis port par chalega.
+    # Note: Quotes ("3000") lagana zaroori hai kyunki ConfigMap mein har value 'string' honi chahiye, number nahi.
+    PORT: "3000"
+
+    # 8. NODE_ENV: Express aur Node ko batata hai ki app production mode mein chal rahi hai (faster caching, kam verbose errors).
+    NODE_ENV: "production"
+
+    # 9. CORS_ORIGIN: Frontend ka URL jisko backend API access allow karega.
+    # Abhi placeholder hai; Step 5 mein AWS EC2 IP ya domain aane par ise update kar denge.
+    CORS_ORIGIN: "http://localhost"

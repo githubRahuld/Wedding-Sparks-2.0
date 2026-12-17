@@ -1,0 +1,122 @@
+#Deployment
+
+# 1. apiVersion & kind: Backend ki tarah hi Deployment object bana rahe hain.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+    name: frontend
+    namespace: wedding-sparks
+
+spec:
+    # 2. replicas: Frontend ke 2 Nginx pods chalenge (High Availability + Zero-downtime updates).
+    replicas: 2
+
+    # 3. selector: Ye Deployment sirf 'app: frontend' label wale pods ko manage karega.
+    selector:
+        matchLabels:
+            app: frontend
+
+    template:
+        metadata:
+            labels:
+                app: frontend
+        spec:
+            # 4. [SECURITY] K8s API token mount nahi hoga — frontend compromise hone par cluster safe rahega.
+            automountServiceAccountToken: false
+
+            # 5. [SECURITY - Pod Level]
+            securityContext:
+                runAsNonRoot: true
+                # IMPORTANT DIFFERENCE: Backend mein UID 1000 ('node') tha.
+                # Yahan 'nginxinc/nginx-unprivileged' image ka built-in user 'nginx' UID 101 par chalta hai.
+                runAsUser: 101
+                runAsGroup: 101
+                seccompProfile:
+                    type: RuntimeDefault
+
+            containers:
+                - name: frontend
+                  # Tumhari Docker Hub par pushed frontend image (jisme Vite build + Nginx config baked hai).
+                  image: YOUR_DOCKERHUB_USERNAME/wedding-sparks-frontend:latest
+                  imagePullPolicy: Always
+
+                  # Nginx container ke andar port 8080 par listen karta hai (kyunki non-root user port 80 bind nahi kar sakta).
+                  ports:
+                      - containerPort: 8080
+
+                  # NOTE: Yahan 'envFrom' (ConfigMap / Secret) NAHI hai!
+                  # Reason: Vite ke VITE_* variables build-time par hi JS bundle mein bake ho chuke hain,
+                  # aur frontend ko kabhi bhi backend secrets (MongoDB URI, JWT) nahi dene chahiye.
+
+                  # 6. [SECURITY - Container Level] Same strict lockdown as backend.
+                  securityContext:
+                      allowPrivilegeEscalation: false
+                      readOnlyRootFilesystem: true
+                      capabilities:
+                          drop: ["ALL"]
+
+                  # 7. resources: Nginx sirf static HTML/JS/CSS serve karta hai, isliye Node.js se aadhi CPU/RAM lagti hai.
+                  resources:
+                      requests:
+                          cpu: "50m" # 0.05 CPU core
+                          memory: "64Mi" # 64 MB RAM
+                      limits:
+                          cpu: "150m"
+                          memory: "128Mi"
+
+                  # 8. readinessProbe: Nginx start hone ke 5 sec baad '/' (index.html) check karega.
+                  # Nginx Node.js se fast start hota hai, isliye initialDelaySeconds kam (5s) rakha hai.
+                  readinessProbe:
+                      httpGet:
+                          path: /
+                          port: 8080
+                      initialDelaySeconds: 5
+                      periodSeconds: 10
+
+                  # 9. livenessProbe: Har 15 sec mein check karega ki Nginx alive hai ya hang ho gaya.
+                  livenessProbe:
+                      httpGet:
+                          path: /
+                          port: 8080
+                      initialDelaySeconds: 15
+                      periodSeconds: 15
+
+                  # 10. volumeMounts: Root filesystem read-only hai, par Nginx ko start hone ke liye
+                  # cache (/var/cache/nginx) aur temp/PID files (/tmp) write karni padti hain.
+                  # Agar ye 2 mounts nahi doge toh Nginx 'Permission denied' dekar crash ho jayega.
+                  volumeMounts:
+                      - name: nginx-cache
+                        mountPath: /var/cache/nginx
+                      - name: tmp-dir
+                        mountPath: /tmp
+
+            # 11. volumes: Dono writable folders ke liye temporary in-pod storage.
+            volumes:
+                - name: nginx-cache
+                  emptyDir: {}
+                - name: tmp-dir
+                  emptyDir: {}
+
+
+#Service
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+    # Traefik Ingress (04-ingress.yaml) isi naam par user ka '/' traffic forward karega.
+    name: frontend-service
+    namespace: wedding-sparks
+spec:
+    # Cluster ke andar hi accessible rahega; internet se direct entry sirf Traefik ke through hogi.
+    type: ClusterIP
+
+    # Traffic sirf 'app: frontend' pods par load-balance hoga.
+    selector:
+        app: frontend
+
+    # Port Translation: Service standard HTTP port 80 par traffic legi,
+    # aur andar Nginx pod ke port 8080 par forward kar degi.
+    ports:
+        - port: 80 # Cluster ke andar service ka port
+          targetPort: 8080 # Pod ke andar Nginx ka actual port

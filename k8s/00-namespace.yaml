@@ -1,0 +1,13 @@
+# 1. apiVersion: Kubernetes ke API server ko batata hai ki kaunsa version use karna hai.
+# 'v1' Kubernetes ka core/stable version hai jo basic objects (Namespace, Pod, Service, ConfigMap) ke liye lagta hai.
+apiVersion: v1
+
+# 2. kind: Tum Kubernetes se exact kya create karwana chahte ho.
+# Yahan 'Namespace' likha hai (baaki files mein Deployment, Service, Ingress hoga). Capital 'N' zaroori hai.
+kind: Namespace
+
+# 3. metadata: Is object ki basic identity (naam, labels, etc.).
+metadata:
+    # 4. name: Tumhare is alag room/namespace ka naam (always lowercase aur bina space ke).
+    # Aage ki saari files mein hum 'namespace: wedding-sparks' likhenge taaki har pod aur service iske andar aaye.
+    name: wedding-sparks
