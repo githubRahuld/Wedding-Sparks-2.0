@@ -20,8 +20,16 @@ ENV VITE_LOCATION_API=$VITE_LOCATION_API
 
 RUN npm run build
 
-# Stage 2: Serve with non-root unprivileged Nginx (runs as UID 101, not root)
-FROM nginxinc/nginx-unprivileged:alpine
+
+# Stage 2: Unprivileged Nginx runtime
+FROM nginxinc/nginx-unprivileged:alpine-slim
+
+# Temporarily switch to root ONLY during build to patch Alpine OS packages
+USER root
+RUN apk update && apk upgrade --no-cache && rm -rf /var/cache/apk/*
+
+# Switch immediately back to unprivileged nginx user (UID 101)
+USER 101
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/dist /usr/share/nginx/html
